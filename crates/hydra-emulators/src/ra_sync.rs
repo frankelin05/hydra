@@ -233,6 +233,97 @@ fn credentials(db: &Db) -> Option<(String, String)> {
     (!key.is_empty() && !username.is_empty()).then_some((username, key))
 }
 
+pub fn fill_preview_rarity(
+    db: &Db,
+    game_id: i64,
+    achievements: &mut [Achievement],
+) {
+    if std::env::var("HYDRA_DEV_RARITY_PREVIEW").as_deref() != Ok("1") {
+        return;
+    }
+
+    let valid = |p: f64| p.is_finite() && (0.0..=100.0).contains(&p);
+
+    if achievements
+        .iter()
+        .all(|a| a.global_unlock_percentage.is_some_and(valid))
+    {
+        return;
+    }
+
+    let Some(key) = std::env::var("HYDRA_DEV_RA_API_KEY")
+        .ok()
+        .filter(|key| !key.is_empty())
+        .or_else(|| credentials(db).map(|(_, key)| key))
+    else {
+        return;
+    };
+
+    let game = game_id.to_string();
+
+    let Ok(url) = reqwest::Url::parse_with_params(
+        &format!("{RA_API}/API_GetGameExtended.php"),
+        [("i", game.as_str()), ("y", key.as_str())],
+    ) else {
+        return;
+    };
+
+    let data = match client()
+        .get(url)
+        .timeout(Duration::from_secs(8))
+        .send()
+        .and_then(|r| r.error_for_status())
+        .and_then(|r| r.json::<Value>())
+    {
+        Ok(data) => data,
+        Err(error) => {
+            log::warn!(
+                "RA rarity preview failed: {}",
+                error.without_url()
+            );
+            return;
+        }
+    };
+
+    let Some(players) = data["NumDistinctPlayers"]
+        .as_u64()
+        .filter(|&n| n > 0)
+    else {
+        return;
+    };
+
+    let Some(remote) = data["Achievements"].as_object() else {
+        return;
+    };
+
+    let mut filled = 0;
+
+    for achievement in achievements.iter_mut() {
+        if achievement.global_unlock_percentage.is_some_and(valid) {
+            continue;
+        }
+
+        let Some(awarded) = remote
+            .get(&achievement.name)
+            .and_then(|a| a["NumAwarded"].as_u64())
+            .filter(|&n| n <= players)
+        else {
+            continue;
+        };
+
+        achievement.global_unlock_percentage =
+            Some(awarded as f64 * 100.0 / players as f64);
+
+        filled += 1;
+    }
+
+    log::info!(
+        target: "achievements",
+        "RA rarity preview: game {game_id}, filled {filled}/{}",
+        achievements.len()
+    );
+}
+
 /// The given id, the shop details cached in the app language, any cached
 /// language, then the game's API record.
 pub fn resolve_game_id(

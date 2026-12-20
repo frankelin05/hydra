@@ -129,6 +129,16 @@ pub struct UnlockedAchievements {
     pub revision: Option<(u64, u64)>,
 }
 
+pub fn calculate_hydra_points(percentage: f64) -> Option<i64> {
+    if !percentage.is_finite() || !(0.0..=100.0).contains(&percentage) {
+        return None;
+    }
+
+    let points = ((100.0 - percentage).powi(2) / 40.0).round() * 10.0;
+
+    Some((points as i64).max(1))
+}
+
 pub fn unlocked_achievements_with_revision(
     api: &HydraApi,
     db: &Db,

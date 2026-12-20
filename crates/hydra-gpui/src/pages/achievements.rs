@@ -250,8 +250,7 @@ impl AchievementsPage {
                     && *shop == page.shop
                     && *id == page.object_id
                 {
-                    page.achievements = list.clone();
-                    page.list_rev += 1;
+                    page.set_achievements(list.clone());
                     cx.notify();
                 }
             })
@@ -373,13 +372,28 @@ impl AchievementsPage {
                             crate::game::launchbox_ra_game_id(&db, &api, &object_id, &language)
                         })
                         .flatten();
-                    let list = if retro_achievements {
+                    let mut list = if retro_achievements {
                         Ok(crate::services::achievements::retro_achievements(
                             &api, &db, &shop, &object_id, ra_game_id,
                         ))
                     } else {
                         crate::services::achievements::sync_and_get(&api, &db, &shop, &object_id)
                     };
+                    if shop == "launchbox" {
+                        if let Ok(achievements) = &mut list {
+                            if let Some(game_id) = ra_game_id {
+                                hydra_emulators::ra_sync::fill_preview_rarity(
+                                    &db,
+                                    game_id,
+                                    achievements,
+                                );
+                            } else {
+                                hydra_emulators::psn_preview::fill_preview_rarity(
+                                    achievements,
+                                );
+                            }
+                        }
+                    }
                     (ra_game_id, list)
                 },
                 move |(ra_game_id, result), cx| {
@@ -390,8 +404,7 @@ impl AchievementsPage {
                         page.ra_game_id = ra_game_id;
                         match result {
                             Ok(list) => {
-                                page.achievements = list;
-                                page.list_rev += 1;
+                                page.set_achievements(list);
                             }
                             Err(error) => log::error!(target: "renderer", "achievements: {error}"),
                         }
@@ -534,6 +547,48 @@ impl AchievementsPage {
         );
     }
 
+    fn uses_rarity_preview(&self) -> bool {
+        std::env::var("HYDRA_DEV_RARITY_PREVIEW").as_deref() == Ok("1")
+            && self.shop == "launchbox"
+            && self.user_id.is_none()
+    }
+
+    fn set_achievements(&mut self, mut list: Vec<Achievement>) {
+        if self.uses_rarity_preview() {
+            let is_ra = self.ra_game_id.is_some();
+
+            if !is_ra {
+                hydra_emulators::psn_preview::fill_cached_rarity(&mut list);
+            }
+
+            for achievement in &mut list {
+                if !is_ra
+                    && !hydra_emulators::psn_preview::is_playstation_trophy(achievement)
+                {
+                    continue;
+                }
+
+                if achievement.global_unlock_percentage.is_none() {
+                    achievement.global_unlock_percentage = self
+                        .achievements
+                        .iter()
+                        .find(|old| old.name == achievement.name)
+                        .and_then(|old| old.global_unlock_percentage);
+                }
+
+                if let Some(points) = achievement
+                    .global_unlock_percentage
+                    .and_then(hydra_core::achievements::calculate_hydra_points)
+                {
+                    achievement.points = Some(points);
+                }
+            }
+        }
+
+        self.achievements = list;
+        self.list_rev += 1;
+    }
+
     fn list(&self) -> &[Achievement] {
         if self.user_id.is_some() {
             &self.target
@@ -638,6 +693,9 @@ impl AchievementsPage {
         let total_points: i64 = list.iter().filter_map(|a| a.points).sum();
         let points = match (&self.compared, self.user_id.is_some()) {
             (Some(c), true) => format!("{} / {}", c.target.points.unwrap_or(0), c.points_total),
+            _ if self.uses_rarity_preview() => {
+                format!("{earned} / {total_points} (preview)")
+            }
             _ => format!("{earned} / {total_points}"),
         };
         Derived {

@@ -28,6 +28,7 @@ pub mod cloud_save_recompilation;
 pub mod cloud_save_retroarch;
 pub mod cloud_save_rpcs3;
 pub mod cloud_save_shadps4;
+pub mod psn_preview;
 pub mod config;
 pub mod detect;
 pub mod discs;
